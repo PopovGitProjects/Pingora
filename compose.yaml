@@ -1,0 +1,14 @@
+services:
+  pingora:
+    image: ${PINGORA_IMAGE:-pingora:local}
+    build: .
+    init: true
+    restart: unless-stopped
+    read_only: true
+    ports:
+      - "${PINGORA_BIND:-127.0.0.1}:8080:8080"
+    environment:
+      SERVER_NAME: ${SERVER_NAME:-Pingora VPS}
+      TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-0}
+      MAX_TRANSFERS: ${MAX_TRANSFERS:-48}
+      IPINFO_TOKEN: ${IPINFO_TOKEN:-}

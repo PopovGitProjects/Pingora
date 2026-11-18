@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Измерьте скорость, задержку и параметры вашего интернет-соединения.">
+  <title>Pingora — проверка интернет-соединения</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" type="module"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">↯</span> Pingora</div>
+    <div class="endpoint"><span></span><span id="server">Сервер тестирования</span></div>
+  </header>
+  <main>
+    <section class="intro">
+      <h1>Проверка интернет-<wbr>соединения</h1>
+      <p>Измерьте скорость и задержку до сервера Pingora.</p>
+    </section>
+    <div class="dashboard">
+      <section class="panel measurement" aria-labelledby="test-title">
+        <h2 id="test-title">Тест скорости</h2>
+        <div class="gauge" id="gauge">
+          <div class="gauge-face">
+            <span class="gauge-value" id="speed">—</span>
+            <span class="unit">Мбит/с</span>
+          </div>
+        </div>
+        <div class="actions">
+          <button id="start" type="button">Начать тест</button>
+          <button id="stop" type="button" hidden>Остановить</button>
+          <p id="status" role="status">Готов к измерению</p>
+        </div>
+        <dl class="metrics">
+          <div><dt><span aria-hidden="true">↓</span> Скачивание</dt><dd id="download">—</dd></div>
+          <div><dt><span aria-hidden="true">↑</span> Загрузка</dt><dd id="upload">—</dd></div>
+          <div><dt>Пинг</dt><dd id="ping">—</dd></div>
+          <div><dt>Джиттер</dt><dd id="jitter">—</dd></div>
+          <div><dt>Тайм-ауты HTTP</dt><dd id="loss">—</dd></div>
+        </dl>
+      </section>
+      <aside class="panel connection" aria-labelledby="info-title">
+        <h2 id="info-title">Ваше соединение</h2>
+        <div class="ip-box"><span>IP-адрес</span><strong id="ip">—</strong><small id="ip-version"></small></div>
+        <dl class="facts" id="facts"></dl>
+        <button class="lookup" id="lookup" type="button" hidden>Узнать страну и ASN через IPinfo</button>
+        <p id="lookup-status" role="status"></p>
+      </aside>
+    </div>
+    <footer>Результат зависит от маршрута до VPS и текущей нагрузки. Пинг измеряется по HTTP.</footer>
+  </main>
+</body>
+</html>
