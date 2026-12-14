@@ -8,10 +8,39 @@ function display(id, value, unit) {
   $(id).textContent = value == null ? '—' : format.format(value) + ' ' + unit;
 }
 
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+let shownSpeed = 0;
+let targetSpeed = 0;
+let gaugeFrame;
+let lastFrame;
+
+function drawSpeed(now) {
+  const elapsed = Math.max(0, now - lastFrame);
+  lastFrame = now;
+  shownSpeed += (targetSpeed - shownSpeed) * (1 - Math.exp(-elapsed / 80));
+  if (Math.abs(targetSpeed - shownSpeed) < 0.05) {
+    shownSpeed = targetSpeed;
+    gaugeFrame = undefined;
+  } else {
+    gaugeFrame = requestAnimationFrame(drawSpeed);
+  }
+  $('speed').textContent = format.format(shownSpeed);
+}
+
 function gauge(mbps) {
-  $('speed').textContent = mbps == null ? '—' : format.format(mbps);
-  const degrees = 270 * Math.min(1, Math.log10(1 + (mbps ?? 0)) / 3.7);
+  targetSpeed = mbps ?? 0;
+  const degrees = 270 * Math.min(1, Math.log10(1 + targetSpeed) / 3.7);
   $('gauge').style.setProperty('--arc', degrees + 'deg');
+
+  if (mbps == null || reducedMotion.matches) {
+    cancelAnimationFrame(gaugeFrame);
+    gaugeFrame = undefined;
+    shownSpeed = targetSpeed;
+    $('speed').textContent = mbps == null ? '—' : format.format(targetSpeed);
+  } else if (gaugeFrame == null) {
+    lastFrame = performance.now();
+    gaugeFrame = requestAnimationFrame(drawSpeed);
+  }
 }
 
 async function request(path, options = {}) {
@@ -68,9 +97,9 @@ async function connectionInfo() {
   try {
     const info = await (await request('/api/info', { signal: AbortSignal.timeout(4000) })).json();
     $('server').textContent = info.serverName;
-    $('ip').textContent = info.ip;
+    $('ip').textContent = info.ip ?? 'Не определён';
     $('ip-version').textContent = info.ipVersion ? 'IPv' + info.ipVersion : '';
-    if (info.ipinfo) $('lookup').hidden = false;
+    if (info.ip && info.ipinfo) $('lookup').hidden = false;
   } catch {
     $('ip').textContent = 'Недоступен';
   }
@@ -165,6 +194,7 @@ $('start').addEventListener('click', async () => {
   $('stop').hidden = false;
   $('stop').focus();
   for (const id of metrics) display(id, null, '');
+  $('status').classList.remove('complete');
   gauge(null);
   try {
     $('status').textContent = 'Измеряем задержку…';
@@ -178,14 +208,14 @@ $('start').addEventListener('click', async () => {
     for (let i = 0; i < data.length; i += 65_536) crypto.getRandomValues(data.subarray(i, i + 65_536));
     const upload = await throughput('upload', signal, data);
     display('upload', upload, 'Мбит/с');
-    gauge(download);
-    $('status').textContent = 'Тест завершён. На шкале показана скорость скачивания.';
+    $('status').classList.add('complete');
+    $('status').textContent = '✓ Тест завершён. Результаты — ниже.';
   } catch (error) {
-    gauge(null);
     $('status').textContent = signal.aborted ? 'Тест остановлен.' : error.name === 'TimeoutError'
       ? 'Сервер не ответил вовремя. Повторите тест.'
       : 'Тест прерван. ' + error.message;
   } finally {
+    gauge(null);
     const restoreFocus = document.activeElement === $('stop');
     $('stop').hidden = true;
     $('start').hidden = false;

@@ -26,7 +26,7 @@ function clientIP(req) {
   const direct = req.socket.remoteAddress;
   const chain = (req.headers['x-forwarded-for'] ?? '').split(',').map(value => value.trim());
   const candidate = hops > 0 ? chain.at(-hops) : direct;
-  return (isIP(candidate ?? '') ? candidate : direct).replace(/^::ffff:/, '');
+  return isIP(candidate ?? '') ? candidate.replace(/^::ffff:/, '') : null;
 }
 
 function json(res, code, body) {
@@ -80,10 +80,12 @@ export const server = createServer({ requestTimeout: 30_000, headersTimeout: 10_
   }
   if (req.method === 'GET' && path === '/api/info') {
     const ip = clientIP(req);
-    return json(res, 200, { ip, ipVersion: isIP(ip), serverName, ipinfo: Boolean(ipinfoToken) });
+    return json(res, 200, { ip, ipVersion: isIP(ip ?? ''), serverName, ipinfo: Boolean(ipinfoToken) });
   }
   if (req.method === 'GET' && path === '/api/network' && ipinfoToken) {
-    return void lookup(clientIP(req)).then(data => {
+    const ip = clientIP(req);
+    if (!ip) return json(res, 200, null);
+    return void lookup(ip).then(data => {
       if (!res.destroyed) json(res, 200, data);
     });
   }
@@ -92,7 +94,7 @@ export const server = createServer({ requestTimeout: 30_000, headersTimeout: 10_
     if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > payload.length) {
       return json(res, 400, { error: 'Invalid download size' });
     }
-    if (!acquire(clientIP(req), res)) return json(res, 429, { error: 'Server busy' });
+    if (!acquire(clientIP(req) ?? req.socket.remoteAddress, res)) return json(res, 429, { error: 'Server busy' });
     res.writeHead(200, {
       'Content-Type': 'application/octet-stream',
       'Content-Length': bytes,
@@ -106,7 +108,7 @@ export const server = createServer({ requestTimeout: 30_000, headersTimeout: 10_
       res.setHeader('Connection', 'close');
       return json(res, 413, { error: 'Invalid upload size' });
     }
-    if (!acquire(clientIP(req), res)) {
+    if (!acquire(clientIP(req) ?? req.socket.remoteAddress, res)) {
       res.setHeader('Connection', 'close');
       return json(res, 429, { error: 'Server busy' });
     }

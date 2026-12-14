@@ -21,7 +21,9 @@ h1 { margin: 0; font-size: clamp(1.9rem, 5vw, 3.65rem); line-height: 1.08; lette
 .dashboard { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); gap: 16px; }
 .panel { border: 1px solid var(--line); border-radius: 22px; background: #191c25; padding: clamp(16px, 3vw, 28px); }
 h2 { font-size: 1.08rem; margin: 0 0 22px; }
+@property --arc { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
 .gauge { --arc: 0deg; width: min(236px, 100%); aspect-ratio: 1; margin: 0 auto; border-radius: 50%; display: grid; place-items: center; background: conic-gradient(from 225deg, var(--accent) 0deg var(--arc), #373d4e var(--arc) 270deg, transparent 270deg); }
+@media (prefers-reduced-motion: no-preference) { .gauge { transition: --arc 240ms ease-out; } }
 .gauge-face { width: calc(100% - 16px); aspect-ratio: 1; background: #191c25; border-radius: 50%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; }
 .gauge-value { font-variant-numeric: tabular-nums; font-size: clamp(2rem, 7vw, 3.5rem); font-weight: 740; letter-spacing: -.055em; }
 .unit, dt, .ip-box span, .ip-box small { color: var(--muted); font-size: .85rem; }
@@ -31,6 +33,7 @@ button:hover { filter: brightness(1.1); }
 button:focus-visible { outline: 2px solid white; outline-offset: 3px; }
 #stop { background: #303442; color: #fff; }
 #status { color: var(--muted); font-size: .88rem; min-height: 2.5em; margin-bottom: 10px; }
+#status.complete { color: var(--accent); font-weight: 700; }
 dl { margin: 0; }
 dd { margin: 0; overflow-wrap: anywhere; }
 .metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 10px; border-top: 1px solid var(--line); padding-top: 17px; }
