@@ -1,7 +1,9 @@
+import { latencyStats, measureDirection, MiB, TransferError } from './measurement.js';
+
 const $ = id => document.getElementById(id);
 const format = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 });
 const metrics = ['download', 'upload', 'ping', 'jitter', 'loss'];
-const MiB = 1024 * 1024;
+let directionLimit = 1024 * MiB;
 let controller;
 
 function display(id, value, unit) {
@@ -72,10 +74,11 @@ function browser() {
 }
 
 function platform() {
+  if (/Android/.test(navigator.userAgent)) return 'Android';
   if (navigator.userAgentData?.platform) return navigator.userAgentData.platform;
   const ua = navigator.userAgent;
   if (/iPhone|iPad|iPod/.test(ua) || (/Mac/.test(navigator.platform) && navigator.maxTouchPoints > 1)) return 'iOS / iPadOS';
-  return ua.match(/Android|Windows|Mac OS X|Linux/)?.[0] ?? navigator.platform;
+  return ua.match(/Windows|Mac OS X|Linux/)?.[0] ?? navigator.platform;
 }
 
 function localFacts() {
@@ -86,7 +89,7 @@ function localFacts() {
   fact('Часовой пояс', Intl.DateTimeFormat().resolvedOptions().timeZone);
   fact('Экран', screen.width + ' × ' + screen.height);
   const types = { wifi: 'Wi-Fi', ethernet: 'Ethernet', cellular: 'Мобильная сеть', bluetooth: 'Bluetooth' };
-  fact('Тип подключения', types[net?.type] ?? net?.effectiveType?.toUpperCase());
+  if (net?.type) fact('Тип подключения', types[net.type] ?? net.type);
   fact('Экономия трафика', net ? (net.saveData ? 'Включена' : 'Выключена') : null);
   const secure = location.protocol === 'https:';
   fact('Протокол', secure ? 'HTTPS' : 'HTTP');
@@ -96,12 +99,17 @@ async function connectionInfo() {
   localFacts();
   try {
     const info = await (await request('/api/info', { signal: AbortSignal.timeout(4000) })).json();
+    if (Number.isSafeInteger(info.directionLimit) && info.directionLimit > 0) directionLimit = info.directionLimit;
+    $('warning').textContent = 'Тест может израсходовать до ' + format.format(directionLimit / MiB)
+      + ' МиБ в каждом направлении (до ' + format.format(2 * directionLimit / MiB) + ' МиБ всего).';
     $('server').textContent = info.serverName;
     $('ip').textContent = info.ip ?? 'Не определён';
     $('ip-version').textContent = info.ipVersion ? 'IPv' + info.ipVersion : '';
     if (info.ip && info.ipinfo) $('lookup').hidden = false;
+    return true;
   } catch {
     $('ip').textContent = 'Недоступен';
+    return false;
   }
 }
 
@@ -110,13 +118,16 @@ $('lookup').addEventListener('click', async () => {
   let data;
   try {
     data = await (await request('/api/network', { signal: AbortSignal.timeout(4000) })).json();
-    if (!data) throw new Error('Empty network lookup');
   } catch {
     $('lookup').disabled = false;
     $('lookup-status').textContent = 'Сервис определения сети недоступен. Попробуйте ещё раз.';
     return;
   }
   $('lookup').hidden = true;
+  if (!data) {
+    $('lookup-status').textContent = 'Для этого IP нет данных о стране и сети.';
+    return;
+  }
   $('lookup-status').textContent = '';
   fact('Страна по IP', data?.country);
   fact('Сетевая организация', data?.network);
@@ -124,67 +135,65 @@ $('lookup').addEventListener('click', async () => {
 });
 
 async function latency(signal) {
-  await request('/api/ping', { signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]) });
   const samples = [];
-  const differences = [];
-  let previous;
-  let timeouts = 0;
   for (let i = 0; i < 12; i++) {
     const start = performance.now();
     try {
       await request('/api/ping', { signal: AbortSignal.any([signal, AbortSignal.timeout(1500)]) });
-      const elapsed = performance.now() - start;
-      if (previous != null) differences.push(Math.abs(elapsed - previous));
-      previous = elapsed;
-      samples.push(elapsed);
+      samples.push(performance.now() - start);
     } catch (error) {
-      if (error.name !== 'TimeoutError' || signal.aborted) throw error;
-      timeouts++;
-      previous = undefined;
+      if (signal.aborted) throw error;
+      samples.push(null);
     }
   }
-  samples.sort((a, b) => a - b);
-  const middle = Math.floor(samples.length / 2);
-  const median = samples.length % 2 ? samples[middle] : (samples[middle - 1] + samples[middle]) / 2;
-  display('ping', samples.length ? median : null, 'мс');
-  display('jitter', differences.length ? differences.reduce((a, b) => a + b, 0) / differences.length : null, 'мс');
-  display('loss', timeouts / 12 * 100, '%');
+  const { ping, jitter, loss } = latencyStats(samples);
+  display('ping', ping, 'мс');
+  display('jitter', jitter, 'мс');
+  display('loss', loss, '%');
 }
 
-async function throughput(direction, signal, uploadData) {
-  const phase = new AbortController();
-  const transferSignal = AbortSignal.any([signal, phase.signal]);
-  let bytes = 0;
-  let size = 256 * 1024;
-  const start = performance.now();
-  async function worker() {
-    for (let i = 0; i < 16 && performance.now() - start < 6000; i++) {
-      const chunkSize = size;
-      const requestStart = performance.now();
-      const options = { signal: AbortSignal.any([transferSignal, AbortSignal.timeout(12_000)]) };
-      if (direction === 'download') {
-        const response = await request('/api/download?bytes=' + chunkSize, options);
-        const data = await response.arrayBuffer();
-        if (data.byteLength !== chunkSize) throw new Error('Сервер передал неполный блок данных.');
-      } else {
-        const response = await request('/api/upload', {
-          ...options, method: 'POST', body: uploadData.subarray(0, chunkSize),
-        });
-        if ((await response.json()).bytes !== chunkSize) throw new Error('Сервер принял неполный блок данных.');
-      }
-      bytes += chunkSize;
-      const elapsed = performance.now() - requestStart;
-      if (elapsed < 450 && size === chunkSize) size = Math.min(8 * MiB, size * 2);
-      if (elapsed > 1500 && size === chunkSize) size = Math.max(64 * 1024, size / 2);
-      gauge(bytes * 8 / (performance.now() - start) / 1000);
+async function downloadBlock(size, signal, progress) {
+  const response = await fetch('/api/download?bytes=' + size, { signal, cache: 'no-store' });
+  if (!response.ok) throw new TransferError(response.status, Number(response.headers.get('Retry-After')));
+  const reader = response.body.getReader();
+  let received = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    received += value.byteLength;
+    if (received > size) throw new TransferError(400);
+    progress(value.byteLength);
+  }
+  if (received !== size) throw new TransferError(0);
+}
+
+function uploadBlock(data, size, signal, progress) {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/upload');
+    xhr.responseType = 'json';
+    let sent = 0;
+    function report(loaded) {
+      progress(loaded - sent);
+      sent = loaded;
     }
-  }
-  try {
-    await Promise.all([worker(), worker(), worker()]);
-    return bytes * 8 / (performance.now() - start) / 1000;
-  } finally {
-    phase.abort();
-  }
+    xhr.upload.onprogress = event => report(event.loaded);
+    xhr.onload = () => {
+      if (xhr.status !== 200 || xhr.response?.bytes !== size) {
+        reject(new TransferError(xhr.status, Number(xhr.getResponseHeader('Retry-After'))));
+      } else {
+        report(size);
+        resolve();
+      }
+    };
+    const abort = () => xhr.abort();
+    xhr.onabort = () => reject(signal.reason);
+    xhr.onerror = () => reject(new TransferError(0));
+    xhr.onloadend = () => signal.removeEventListener('abort', abort);
+    signal.addEventListener('abort', abort, { once: true });
+    xhr.send(data.subarray(0, size));
+  });
 }
 
 $('start').addEventListener('click', async () => {
@@ -195,27 +204,51 @@ $('start').addEventListener('click', async () => {
   $('stop').focus();
   for (const id of metrics) display(id, null, '');
   $('status').classList.remove('complete');
+  const used = { download: 0, upload: 0 };
+  $('traffic').textContent = 'Передано: 0 МиБ';
+  let download = null;
   gauge(null);
   try {
     $('status').textContent = 'Измеряем задержку…';
     await latency(signal);
-    $('status').textContent = 'Измеряем скачивание…';
-    const download = await throughput('download', signal);
-    display('download', download, 'Мбит/с');
-    $('status').textContent = 'Измеряем загрузку…';
-    gauge(null);
-    const data = new Uint8Array(8 * MiB);
-    for (let i = 0; i < data.length; i += 65_536) crypto.getRandomValues(data.subarray(i, i + 65_536));
-    const upload = await throughput('upload', signal, data);
-    display('upload', upload, 'Мбит/с');
+    let incomplete = false;
+    for (const direction of ['download', 'upload']) {
+      const downloading = direction === 'download';
+      $('status').textContent = downloading ? 'Измеряем скачивание…' : 'Измеряем загрузку…';
+      gauge(null);
+      try {
+        let transfer = downloadBlock;
+        if (!downloading) {
+          const data = new Uint8Array(8 * MiB);
+          for (let i = 0; i < data.length; i += 65_536) crypto.getRandomValues(data.subarray(i, i + 65_536));
+          transfer = (size, stop, progress) => uploadBlock(data, size, stop, progress);
+        }
+        const { speed, approximate } = await measureDirection({
+          transfer, signal, limit: directionLimit,
+          onProgress: reading => {
+            used[direction] = reading.traffic;
+            $('traffic').textContent = 'Передано: ↓ ' + format.format(used.download / MiB)
+              + ' МиБ · ↑ ' + format.format(used.upload / MiB) + ' МиБ';
+            gauge(reading.speed);
+          },
+        });
+        display(direction, speed, approximate ? 'Мбит/с (приблизительно)' : 'Мбит/с');
+        if (downloading) download = speed;
+      } catch (error) {
+        if (signal.aborted) throw error;
+        incomplete = true;
+        $(direction).textContent = error instanceof TransferError ? error.message : 'Ошибка сети';
+      }
+    }
     $('status').classList.add('complete');
-    $('status').textContent = '✓ Тест завершён. Результаты — ниже.';
+    $('status').textContent = incomplete ? 'Тест завершён. Не все измерения удались.'
+      : '✓ Тест завершён. На шкале — скачивание.';
   } catch (error) {
     $('status').textContent = signal.aborted ? 'Тест остановлен.' : error.name === 'TimeoutError'
       ? 'Сервер не ответил вовремя. Повторите тест.'
-      : 'Тест прерван. ' + error.message;
+      : 'Тест прерван. Не удалось выполнить измерение.';
   } finally {
-    gauge(null);
+    gauge(download);
     const restoreFocus = document.activeElement === $('stop');
     $('stop').hidden = true;
     $('start').hidden = false;
@@ -226,4 +259,14 @@ $('start').addEventListener('click', async () => {
 });
 $('stop').addEventListener('click', () => controller?.abort());
 
-connectionInfo();
+const infoReady = connectionInfo();
+if (!globalThis.AbortSignal?.any || !AbortSignal.timeout || !AbortSignal.prototype.throwIfAborted
+    || !globalThis.ReadableStream || !globalThis.XMLHttpRequest) {
+  $('start').disabled = true;
+  $('status').textContent = 'Для теста нужен браузер с поддержкой потоковых запросов и их отмены. Обновите браузер.';
+} else {
+  infoReady.then(ready => {
+    $('start').disabled = !ready;
+    if (!ready) $('status').textContent = 'Не удалось получить лимит трафика. Обновите страницу для повторной попытки.';
+  });
+}

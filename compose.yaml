@@ -5,10 +5,16 @@ services:
     init: true
     restart: unless-stopped
     read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
     ports:
       - "${PINGORA_BIND:-127.0.0.1}:8080:8080"
     environment:
       SERVER_NAME: ${SERVER_NAME:-Pingora VPS}
       TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-1}
       MAX_TRANSFERS: ${MAX_TRANSFERS:-48}
+      TEST_LIMIT_MIB: ${TEST_LIMIT_MIB:-1024}
+      CLIENT_HOURLY_MIB: ${CLIENT_HOURLY_MIB:-16384}
+      GLOBAL_DAILY_MIB: ${GLOBAL_DAILY_MIB:-262144}
       IPINFO_TOKEN: ${IPINFO_TOKEN:-}

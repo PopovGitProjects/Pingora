@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Измерьте скорость, задержку и параметры вашего интернет-соединения.">
   <title>Pingora — проверка интернет-соединения</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" type="module"></script>
 </head>
@@ -21,6 +22,7 @@
     <div class="dashboard">
       <section class="panel measurement" aria-labelledby="test-title">
         <h2 id="test-title">Тест скорости</h2>
+        <p id="warning">Тест может израсходовать до 1 ГиБ в каждом направлении (до 2 ГиБ всего).</p>
         <div class="gauge" id="gauge">
           <div class="gauge-face">
             <span class="gauge-value" id="speed">—</span>
@@ -28,16 +30,17 @@
           </div>
         </div>
         <div class="actions">
-          <button id="start" type="button">Начать тест</button>
+          <button id="start" type="button" disabled>Начать тест</button>
           <button id="stop" type="button" hidden>Остановить</button>
           <p id="status" role="status">Готов к измерению</p>
+          <p id="traffic">Передано: 0 МиБ</p>
         </div>
         <dl class="metrics">
           <div><dt><span aria-hidden="true">↓</span> Скачивание</dt><dd id="download">—</dd></div>
           <div><dt><span aria-hidden="true">↑</span> Загрузка</dt><dd id="upload">—</dd></div>
           <div><dt>Пинг</dt><dd id="ping">—</dd></div>
           <div><dt>Джиттер</dt><dd id="jitter">—</dd></div>
-          <div><dt>Тайм-ауты HTTP</dt><dd id="loss">—</dd></div>
+          <div><dt>Неудачные HTTP-запросы</dt><dd id="loss">—</dd></div>
         </dl>
       </section>
       <aside class="panel connection" aria-labelledby="info-title">
