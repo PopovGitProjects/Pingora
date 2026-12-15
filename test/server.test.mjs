@@ -162,6 +162,52 @@ test('concurrent slots are shared by /64 and released on response and disconnect
   assert.equal((await download('2606::ff')).status, 200);
 });
 
+function partialUpload(request, declared, received) {
+  let connection;
+  void request('/api/upload', {
+    method: 'POST', headers: { 'Content-Length': String(declared) },
+    onSocket(socket) {
+      connection = socket;
+      socket.push(Buffer.alloc(received));
+    },
+  });
+  return async () => {
+    connection.destroy();
+    await new Promise(resolve => setImmediate(resolve));
+  };
+}
+
+test('aborted upload reserves the declared size but spends only the received bytes', async () => {
+  const request = await configured({ CLIENT_HOURLY_MIB: '1', GLOBAL_DAILY_MIB: '1', TRUST_PROXY_HOPS: '0' });
+  const size = 1024 * 1024;
+  const abort = partialUpload(request, size, 123);
+  const download = bytes => request('/api/download?bytes=' + bytes);
+  assert.equal((await download(1)).status, 429);
+  await abort();
+  assert.equal((await download(size)).status, 429);
+  assert.equal((await download(size - 123)).status, 200);
+  assert.equal((await download(1)).status, 429);
+});
+
+for (const hour of [12, 23]) {
+  test(`upload refund across ${hour}:59 UTC does not credit a new quota window`, async t => {
+    let time = Date.UTC(2026, 11, 15, hour, 59, 59);
+    t.mock.method(Date, 'now', () => time);
+    const request = await configured({ CLIENT_HOURLY_MIB: '1', GLOBAL_DAILY_MIB: '2', TRUST_PROXY_HOPS: '0' });
+    const size = 1024 * 1024;
+    const download = (bytes, remote) => request('/api/download?bytes=' + bytes, { remote });
+    const abort = partialUpload(request, size, 123);
+    assert.equal((await download(1)).status, 429);
+    time += 1000;
+    assert.equal((await download(size)).status, 200);
+    await abort();
+    assert.equal((await download(1)).status, 429);
+    const available = hour === 23 ? size : size - 123;
+    assert.equal((await download(available, '192.0.2.1')).status, 200);
+    assert.equal((await download(1, '192.0.2.2')).status, 429);
+  });
+}
+
 test('IPinfo skips private IPs, caches concurrent lookups and empty results, rate-limits misses', async t => {
   const request = await configured({ IPINFO_TOKEN: 'test', TRUST_PROXY_HOPS: '0' });
   let time = 0;

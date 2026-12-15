@@ -10,6 +10,15 @@ function display(id, value, unit) {
   $(id).textContent = value == null ? '—' : format.format(value) + ' ' + unit;
 }
 
+function volume(bytes) {
+  const mib = bytes / MiB;
+  return mib >= 1024 ? format.format(mib / 1024) + ' ГиБ' : format.format(mib) + ' МиБ';
+}
+
+function retryHint(seconds) {
+  return seconds > 0 ? ' Повторите через ' + seconds + ' с.' : '';
+}
+
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 let shownSpeed = 0;
 let targetSpeed = 0;
@@ -47,7 +56,7 @@ function gauge(mbps) {
 
 async function request(path, options = {}) {
   const response = await fetch(path, { cache: 'no-store', ...options });
-  if (!response.ok) throw new Error(response.status === 429 ? 'Сервер занят. Повторите позже.' : 'Сервер вернул ошибку HTTP ' + response.status + '.');
+  if (!response.ok) throw new TransferError(response.status, Number(response.headers.get('Retry-After')));
   return response;
 }
 
@@ -100,16 +109,17 @@ async function connectionInfo() {
   try {
     const info = await (await request('/api/info', { signal: AbortSignal.timeout(4000) })).json();
     if (Number.isSafeInteger(info.directionLimit) && info.directionLimit > 0) directionLimit = info.directionLimit;
-    $('warning').textContent = 'Тест может израсходовать до ' + format.format(directionLimit / MiB)
-      + ' МиБ в каждом направлении (до ' + format.format(2 * directionLimit / MiB) + ' МиБ всего).';
+    $('warning').textContent = 'Тест может израсходовать до ' + volume(directionLimit)
+      + ' в каждом направлении (до ' + volume(2 * directionLimit) + ' всего).';
     $('server').textContent = info.serverName;
     $('ip').textContent = info.ip ?? 'Не определён';
     $('ip-version').textContent = info.ipVersion ? 'IPv' + info.ipVersion : '';
     if (info.ip && info.ipinfo) $('lookup').hidden = false;
-    return true;
-  } catch {
+    return '';
+  } catch (error) {
     $('ip').textContent = 'Недоступен';
-    return false;
+    return error.retryAfter ? error.message + retryHint(error.retryAfter)
+      : 'Не удалось получить лимит трафика. Обновите страницу для повторной попытки.';
   }
 }
 
@@ -118,9 +128,10 @@ $('lookup').addEventListener('click', async () => {
   let data;
   try {
     data = await (await request('/api/network', { signal: AbortSignal.timeout(4000) })).json();
-  } catch {
+  } catch (error) {
     $('lookup').disabled = false;
-    $('lookup-status').textContent = 'Сервис определения сети недоступен. Попробуйте ещё раз.';
+    $('lookup-status').textContent = error.retryAfter ? error.message + retryHint(error.retryAfter)
+      : 'Сервис определения сети недоступен. Попробуйте ещё раз.';
     return;
   }
   $('lookup').hidden = true;
@@ -135,26 +146,34 @@ $('lookup').addEventListener('click', async () => {
 });
 
 async function latency(signal) {
+  const pingRequest = () => request('/api/ping', { signal: AbortSignal.any([signal, AbortSignal.timeout(1500)]) });
+  let retryAfter = 0;
+  try {
+    await pingRequest();
+  } catch (error) {
+    signal.throwIfAborted();
+    retryAfter = error.retryAfter || 0;
+  }
   const samples = [];
   for (let i = 0; i < 12; i++) {
     const start = performance.now();
     try {
-      await request('/api/ping', { signal: AbortSignal.any([signal, AbortSignal.timeout(1500)]) });
+      await pingRequest();
       samples.push(performance.now() - start);
     } catch (error) {
       if (signal.aborted) throw error;
+      retryAfter = Math.max(retryAfter, error.retryAfter || 0);
       samples.push(null);
     }
   }
   const { ping, jitter, loss } = latencyStats(samples);
   display('ping', ping, 'мс');
   display('jitter', jitter, 'мс');
-  display('loss', loss, '%');
+  display('loss', loss, '%' + retryHint(retryAfter));
 }
 
 async function downloadBlock(size, signal, progress) {
-  const response = await fetch('/api/download?bytes=' + size, { signal, cache: 'no-store' });
-  if (!response.ok) throw new TransferError(response.status, Number(response.headers.get('Retry-After')));
+  const response = await request('/api/download?bytes=' + size, { signal });
   const reader = response.body.getReader();
   let received = 0;
   while (true) {
@@ -162,7 +181,7 @@ async function downloadBlock(size, signal, progress) {
     if (done) break;
     received += value.byteLength;
     if (received > size) throw new TransferError(400);
-    progress(value.byteLength);
+    progress(value.byteLength, true);
   }
   if (received !== size) throw new TransferError(0);
 }
@@ -223,21 +242,24 @@ $('start').addEventListener('click', async () => {
           for (let i = 0; i < data.length; i += 65_536) crypto.getRandomValues(data.subarray(i, i + 65_536));
           transfer = (size, stop, progress) => uploadBlock(data, size, stop, progress);
         }
-        const { speed, approximate } = await measureDirection({
+        const reading = await measureDirection({
           transfer, signal, limit: directionLimit,
           onProgress: reading => {
             used[direction] = reading.traffic;
-            $('traffic').textContent = 'Передано: ↓ ' + format.format(used.download / MiB)
-              + ' МиБ · ↑ ' + format.format(used.upload / MiB) + ' МиБ';
+            $('traffic').textContent = 'Передано: ↓ ' + volume(used.download) + ' · ↑ ' + volume(used.upload);
             gauge(reading.speed);
           },
         });
-        display(direction, speed, approximate ? 'Мбит/с (приблизительно)' : 'Мбит/с');
-        if (downloading) download = speed;
+        display(direction, reading.speed, reading.approximate ? 'Мбит/с (приблизительно)' : 'Мбит/с');
+        if (reading.incomplete) {
+          incomplete = true;
+          $(direction).textContent += ' — неполное измерение. ' + reading.reason + retryHint(reading.retryAfter);
+        }
+        if (downloading) download = reading.speed;
       } catch (error) {
         if (signal.aborted) throw error;
         incomplete = true;
-        $(direction).textContent = error instanceof TransferError ? error.message : 'Ошибка сети';
+        $(direction).textContent = error instanceof TransferError ? error.message + retryHint(error.retryAfter) : 'Ошибка сети';
       }
     }
     $('status').classList.add('complete');
@@ -265,8 +287,8 @@ if (!globalThis.AbortSignal?.any || !AbortSignal.timeout || !AbortSignal.prototy
   $('start').disabled = true;
   $('status').textContent = 'Для теста нужен браузер с поддержкой потоковых запросов и их отмены. Обновите браузер.';
 } else {
-  infoReady.then(ready => {
-    $('start').disabled = !ready;
-    if (!ready) $('status').textContent = 'Не удалось получить лимит трафика. Обновите страницу для повторной попытки.';
+  infoReady.then(message => {
+    $('start').disabled = Boolean(message);
+    if (message) $('status').textContent = message;
   });
 }

@@ -19,9 +19,10 @@ export function latencyStats(attempts) {
 
 export class TransferError extends Error {
   constructor(status, retryAfter = 0) {
-    super(status === 429 ? 'Достигнут лимит сервера.' : 'Не удалось передать данные.');
+    super(status === 429 ? 'Достигнут лимит сервера (HTTP 429).' : status >= 400
+      ? 'Сервер вернул ошибку HTTP ' + status + '.' : 'Не удалось передать данные.');
     this.retryable = status === 0 || status === 429;
-    this.retryAfter = retryAfter;
+    this.retryAfter = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.ceil(retryAfter) : 0;
   }
 }
 
@@ -65,23 +66,24 @@ export async function measureDirection({ transfer, signal, limit, onProgress, du
   async function worker() {
     let size = 64 * 1024;
     let retries = 0;
+    let lastFailure;
     while (!phase.signal.aborted && now() < end && reserved < limit) {
       const count = Math.min(size, limit - reserved);
       reserved += count;
       const before = now();
-      let blockBytes = 0;
-      let blockMeasured = 0;
+      let provisional = 0;
+      let provisionalMeasured = 0;
       try {
-        await transfer(count, phase.signal, delta => {
+        await transfer(count, phase.signal, (delta, confirmed = false) => {
           if (phase.signal.aborted) return;
           traffic += delta;
           const time = now();
           if (time > end) return;
           valid += delta;
-          blockBytes += delta;
+          if (!confirmed) provisional += delta;
           if (time - start > warmup) {
             measured += delta;
-            blockMeasured += delta;
+            if (!confirmed) provisionalMeasured += delta;
           }
           if (time - lastUpdate >= 100) {
             lastUpdate = time;
@@ -91,24 +93,32 @@ export async function measureDirection({ transfer, signal, limit, onProgress, du
       } catch (error) {
         if (phase.signal.aborted) return;
         // A rejected upload may already have emitted progress events.
-        valid -= blockBytes;
-        measured -= blockMeasured;
-        if (!(error instanceof TypeError || error.retryable) || retries >= 2 || reserved >= limit) throw error;
+        valid -= provisional;
+        measured -= provisionalMeasured;
+        lastFailure = error;
+        if (!(error instanceof TypeError || error.retryable) || retries >= 2 || reserved >= limit) return error;
         const delay = Math.max(250 * ++retries, (error.retryAfter || 0) * 1000);
-        if (now() + delay >= end) throw error;
-        await pause(delay, phase.signal);
+        if (now() + delay >= end) return error;
+        try {
+          await pause(delay, phase.signal);
+        } catch (abort) {
+          if (!phase.signal.aborted) throw abort;
+          return error;
+        }
         continue;
       }
+      retries = 0;
+      lastFailure = undefined;
       const elapsed = now() - before;
       if (elapsed < 450) size = Math.min(8 * MiB, size * 2);
       if (elapsed > 1500) size = Math.max(64 * 1024, size / 2);
     }
+    return lastFailure;
   }
 
+  let failures;
   try {
-    await Promise.all([worker(), worker(), worker()]);
-  } catch (error) {
-    if (!phase.signal.aborted) throw error;
+    failures = await Promise.all([worker(), worker(), worker()]);
   } finally {
     phase.abort();
     clearTimeout(timer);
@@ -116,6 +126,15 @@ export async function measureDirection({ transfer, signal, limit, onProgress, du
     onProgress(result());
   }
   signal.throwIfAborted();
-  if (!valid) throw new TransferError(0);
-  return result();
+  const reading = result();
+  // When streams stop for different reasons, show the longest required wait.
+  const failure = failures.filter(Boolean).sort((a, b) => (b.retryAfter || 0) - (a.retryAfter || 0))[0];
+  const usable = reading.approximate ? reserved >= limit && valid > 0 : measured > 0;
+  if (!usable) throw failure ?? new TransferError(0);
+  if (failure) {
+    reading.incomplete = true;
+    reading.reason = failure instanceof TransferError ? failure.message : 'Ошибка сети.';
+    reading.retryAfter = failure.retryAfter || 0;
+  }
+  return reading;
 }

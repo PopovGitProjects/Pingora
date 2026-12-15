@@ -100,3 +100,57 @@ test('failed pings interrupt adjacent pairs and contribute to the failure rate',
   assert.deepEqual(latencyStats([10, null, 20, 28]), { ping: 20, jitter: 8, loss: 25 });
   assert.deepEqual(latencyStats([null, null]), { ping: null, jitter: null, loss: 100 });
 });
+
+for (const [status, retryAfter] of [[502, 0], [429, 3600]]) {
+  test(`late HTTP ${status}: retain the result and continue with the remaining streams`, async t => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 });
+    const blocks = [];
+    const pending = measureDirection(options({
+      now: Date.now,
+      transfer(size, signal, progress) {
+        const { promise, resolve, reject } = Promise.withResolvers();
+        blocks.push({ size, progress, resolve, reject });
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        return promise;
+      },
+    }));
+    t.mock.timers.tick(8500);
+    blocks[0].progress(blocks[0].size);
+    blocks[0].resolve();
+    await setImmediate();
+    t.mock.timers.tick(500);
+    blocks[3].reject(new TransferError(status, retryAfter));
+    await setImmediate();
+    blocks[1].progress(blocks[1].size);
+    blocks[1].resolve();
+    await setImmediate();
+    assert.equal(blocks.length, 5); // Another worker started a new block after the error.
+    t.mock.timers.tick(1000);
+    const reading = await pending;
+    assert.equal(reading.incomplete, true);
+    assert.match(reading.reason, new RegExp(String(status)));
+    assert.equal(reading.retryAfter, retryAfter);
+    assert.equal(reading.speed, 2 * 65_536 * 8 / 8000 / 1000);
+  });
+}
+
+test('three separate failures with successful blocks between them reset the retry budget', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 });
+  let attempts = 0;
+  const pending = measureDirection(options({
+    now: Date.now, limit: 42 * 65_536,
+    async transfer(size, signal, progress) {
+      const round = Math.floor(attempts++ / 3);
+      if (round % 2 === 0) throw new TransferError(0);
+      progress(size);
+    },
+  }));
+  for (let i = 0; i < 3; i++) {
+    await setImmediate();
+    t.mock.timers.tick(250);
+  }
+  const reading = await pending;
+  assert.equal(attempts, 18);
+  assert.equal(reading.traffic, 21 * 65_536);
+  assert.ok(!reading.incomplete);
+});

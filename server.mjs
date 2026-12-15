@@ -131,7 +131,7 @@ const clientBytes = new Map();
 let hourIndex = -1;
 let dayIndex = -1;
 let dayBytes = 0;
-function acquire(req, res, bytes) {
+function acquire(req, res, bytes, transferred = () => bytes) {
   const ip = clientKey(clientIP(req) ?? normalizeIP(req.socket.remoteAddress));
   const count = usage.get(ip) ?? 0;
   if (count >= 8 || activeTransfers >= maxTransfers) return tooMany(res, 1);
@@ -151,9 +151,18 @@ function acquire(req, res, bytes) {
   }
   clientBytes.set(ip, used + bytes);
   dayBytes += bytes;
+  const reservedHour = hourIndex;
+  const reservedDay = dayIndex;
   usage.set(ip, count + 1);
   activeTransfers++;
   res.once('close', () => {
+    const unused = bytes - transferred();
+    if (unused > 0 && reservedHour === hourIndex) {
+      const spent = clientBytes.get(ip) - unused;
+      if (spent) clientBytes.set(ip, spent);
+      else clientBytes.delete(ip);
+    }
+    if (reservedDay === dayIndex) dayBytes -= unused;
     const remaining = usage.get(ip) - 1;
     if (remaining) usage.set(ip, remaining);
     else usage.delete(ip);
@@ -204,8 +213,8 @@ export const server = createServer({ requestTimeout: 30_000, headersTimeout: 10_
       res.setHeader('Connection', 'close');
       return json(res, 413, { error: 'Invalid upload size' });
     }
-    if (!acquire(req, res, length)) return;
     let bytes = 0;
+    if (!acquire(req, res, length, () => bytes)) return;
     req.on('data', chunk => { bytes += chunk.length; });
     req.on('end', () => json(res, 200, { bytes }));
     return;
